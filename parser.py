@@ -15,6 +15,9 @@ import dateparser
 DEFAULT_TIMEZONE = "Asia/Kolkata"
 IST = ZoneInfo(DEFAULT_TIMEZONE)
 
+# Hour (IST) at which all-day reminders (date given, no time) first fire
+ALLDAY_START_HOUR = 10
+
 
 # pf:ensures:parser.pure_function parse_reminder is a pure function - same input always same output
 # pf:ensures:parser.exact_behavior Returns exact same results as current server.py parse_reminder
@@ -164,29 +167,29 @@ def parse_reminder(message_body: str) -> Optional[dict]:
             now = datetime.now(IST)
             recurrence_day = int(day_str) if day_str else now.day if rec_type == "monthly" else None
 
-            # Schedule first occurrence at 8am (start of escalation)
+            # Schedule first occurrence at ALLDAY_START_HOUR (start of escalation)
             if rec_type == "monthly":
                 year = now.year
                 month = now.month
                 last_day = calendar.monthrange(year, month)[1]
                 target_day = min(recurrence_day or now.day, last_day)
-                first_time = datetime(year, month, target_day, 8, 0, 0, tzinfo=IST)
+                first_time = datetime(year, month, target_day, ALLDAY_START_HOUR, 0, 0, tzinfo=IST)
                 if first_time <= now:
                     month += 1
                     if month > 12:
                         month = 1
                         year += 1
                     target_day = min(recurrence_day or now.day, calendar.monthrange(year, month)[1])
-                    first_time = datetime(year, month, target_day, 8, 0, 0, tzinfo=IST)
+                    first_time = datetime(year, month, target_day, ALLDAY_START_HOUR, 0, 0, tzinfo=IST)
             elif rec_type == "weekly":
-                first_time = (now + timedelta(days=7)).replace(hour=8, minute=0, second=0, microsecond=0)
+                first_time = (now + timedelta(days=7)).replace(hour=ALLDAY_START_HOUR, minute=0, second=0, microsecond=0)
             elif rec_type == "weekdays":
-                first_time = (now + timedelta(days=1)).replace(hour=8, minute=0, second=0, microsecond=0)
+                first_time = (now + timedelta(days=1)).replace(hour=ALLDAY_START_HOUR, minute=0, second=0, microsecond=0)
                 while first_time.weekday() >= 5:
                     first_time += timedelta(days=1)
             else:
                 # daily
-                first_time = (now + timedelta(days=1)).replace(hour=8, minute=0, second=0, microsecond=0)
+                first_time = (now + timedelta(days=1)).replace(hour=ALLDAY_START_HOUR, minute=0, second=0, microsecond=0)
 
             return {
                 "task": task,
@@ -287,15 +290,15 @@ def parse_reminder(message_body: str) -> Optional[dict]:
                 }
             )
             if parsed_date:
-                # Set to 8am on that date
-                first_time = parsed_date.replace(hour=8, minute=0, second=0, microsecond=0)
+                # Set to ALLDAY_START_HOUR on that date
+                first_time = parsed_date.replace(hour=ALLDAY_START_HOUR, minute=0, second=0, microsecond=0)
                 if first_time.tzinfo is None:
                     first_time = first_time.replace(tzinfo=IST)
             else:
-                first_time = (now + timedelta(days=1)).replace(hour=8, minute=0, second=0, microsecond=0)
+                first_time = (now + timedelta(days=1)).replace(hour=ALLDAY_START_HOUR, minute=0, second=0, microsecond=0)
         else:
-            # No specific date — tomorrow 8am
-            first_time = (now + timedelta(days=1)).replace(hour=8, minute=0, second=0, microsecond=0)
+            # No specific date — tomorrow ALLDAY_START_HOUR
+            first_time = (now + timedelta(days=1)).replace(hour=ALLDAY_START_HOUR, minute=0, second=0, microsecond=0)
 
         # Clean up task text — remove date parts
         clean_task = task

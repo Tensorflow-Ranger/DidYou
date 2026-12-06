@@ -22,11 +22,16 @@ class Config:
     TWILIO_SID: Optional[str] = None
     TWILIO_AUTH_TOKEN: Optional[str] = None
     TWILIO_PHONE: Optional[str] = None
+    TELNYX_API_KEY: Optional[str] = None
+    TELNYX_PHONE: Optional[str] = None
+    TELNYX_CONNECTION_ID: Optional[str] = None
+    VOICE_PROVIDER: str = "twilio"
     BASE_URL: Optional[str] = None
     DB_PATH: str = "tasks.db"
     ESCALATION_CHAIN: List[str] = field(default_factory=lambda: ["sms", "telegram", "call"])
     MAX_DAILY_CALLS: int = 5
     MAX_ATTEMPTS: int = 20
+    REPEAT_REMINDERS: bool = False
     DEFAULT_TIMEZONE: str = "Asia/Kolkata"
     ENABLED_PLUGINS: List[str] = field(default_factory=list)
 
@@ -46,6 +51,10 @@ def load_config() -> Config:
     twilio_auth_token = os.getenv("TWILIO_AUTH_TOKEN") or None
     twilio_phone = os.getenv("TWILIO_PHONE") or None
 
+    telnyx_api_key = os.getenv("TELNYX_API_KEY") or None
+    telnyx_phone = os.getenv("TELNYX_PHONE") or None
+    telnyx_connection_id = os.getenv("TELNYX_CONNECTION_ID") or None
+
     # Derive enabled plugins from env var presence
     enabled_plugins: List[str] = []
     if telegram_token:
@@ -54,6 +63,9 @@ def load_config() -> Config:
         enabled_plugins.append("whatsapp")
     if twilio_sid and twilio_auth_token:
         enabled_plugins.append("twilio")
+
+    if telnyx_api_key:
+        enabled_plugins.append("telnyx")
 
     # Parse escalation chain from env or use default
     escalation_env = os.getenv("ESCALATION_CHAIN")
@@ -70,11 +82,16 @@ def load_config() -> Config:
         TWILIO_SID=twilio_sid,
         TWILIO_AUTH_TOKEN=twilio_auth_token,
         TWILIO_PHONE=twilio_phone,
+        TELNYX_API_KEY=telnyx_api_key,
+        TELNYX_PHONE=telnyx_phone,
+        TELNYX_CONNECTION_ID=telnyx_connection_id,
+        VOICE_PROVIDER=(os.getenv("VOICE_PROVIDER") or "twilio").strip().lower(),
         BASE_URL=os.getenv("BASE_URL") or None,
         DB_PATH=os.getenv("DB_PATH", "tasks.db"),
         ESCALATION_CHAIN=escalation_chain,
         MAX_DAILY_CALLS=int(os.getenv("MAX_DAILY_CALLS", "5")),
         MAX_ATTEMPTS=int(os.getenv("MAX_ATTEMPTS", "20")),
+        REPEAT_REMINDERS=os.getenv("REPEAT_REMINDERS", "false").strip().lower() in ("1", "true", "yes", "on"),
         DEFAULT_TIMEZONE=os.getenv("DEFAULT_TIMEZONE", "Asia/Kolkata"),
         ENABLED_PLUGINS=enabled_plugins,
     )

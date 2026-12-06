@@ -10,6 +10,7 @@ from typing import Optional, List
 from zoneinfo import ZoneInfo
 
 from config import load_config
+from parser import ALLDAY_START_HOUR
 
 logger = logging.getLogger(__name__)
 
@@ -163,20 +164,38 @@ def add_task(
     conn = _get_conn()
     cursor = conn.cursor()
     escalation_stage = 'sms' if is_allday else None
-    try:
-        cursor.execute(
-            """INSERT INTO tasks
+    insert_sql = """INSERT INTO tasks
                (message, user_id, time, status, attempts, is_recurring,
                 recurrence_type, recurrence_time, recurrence_day, streak,
                 is_allday, escalation_stage)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (message, user_id, time, "pending", 0,
-             1 if is_recurring else 0, recurrence_type, recurrence_time,
-             recurrence_day, 0, 1 if is_allday else 0, escalation_stage)
-        )
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
+    params = (message, user_id, time, "pending", 0,
+              1 if is_recurring else 0, recurrence_type, recurrence_time,
+              recurrence_day, 0, 1 if is_allday else 0, escalation_stage)
+    try:
+        cursor.execute(insert_sql, params)
         conn.commit()
         return cursor.lastrowid
     except sqlite3.IntegrityError:
+        pass
+
+    # Duplicate (message, user_id). Only a still-pending task blocks a new one;
+    # a finished (done/cancelled) task is cleared out so the wording can be reused.
+    cursor.execute(
+        "SELECT id FROM tasks WHERE message=? AND user_id=? AND status!='pending'",
+        (message, user_id),
+    )
+    old = cursor.fetchone()
+    if old is None:
+        return None
+    cursor.execute("DELETE FROM call_log WHERE task_id=?", (old["id"],))
+    cursor.execute("DELETE FROM tasks WHERE id=?", (old["id"],))
+    try:
+        cursor.execute(insert_sql, params)
+        conn.commit()
+        return cursor.lastrowid
+    except sqlite3.IntegrityError:
+        conn.rollback()
         return None
 
 
@@ -239,7 +258,7 @@ def clear_all_tasks(user_id: str) -> int:
     return count
 
 
-def complete_task(task_id: int):
+def complete_task(task_id: int, bump_streak: bool = True):
     """
     Complete a task. For recurring tasks, reschedules to next occurrence.
     For one-time tasks, marks as done.
@@ -263,12 +282,12 @@ def complete_task(task_id: int):
     recurrence_type = task["recurrence_type"]
     recurrence_time_str = task["recurrence_time"] or "09:00"
     recurrence_day = task["recurrence_day"]
-    current_streak = (task["streak"] or 0) + 1
+    current_streak = (task["streak"] or 0) + (1 if bump_streak else 0)
 
     now = datetime.now(IST)
 
     if is_allday:
-        hour, minute = 8, 0
+        hour, minute = ALLDAY_START_HOUR, 0
     else:
         hour, minute = map(int, recurrence_time_str.split(":"))
 
@@ -309,6 +328,21 @@ def complete_task(task_id: int):
     conn.commit()
 
     return (True, next_time.strftime("%b %d at %I:%M %p"), current_streak)
+
+
+def finish_reminder(task_id: int) -> None:
+    """
+    Close out a task after its single reminder when REPEAT_REMINDERS is off.
+    One-time tasks become 'sent'; recurring tasks are rescheduled to their next
+    occurrence without counting as completed (no streak bump).
+    """
+    task = get_task(task_id)
+    if task is None:
+        return
+    if task["is_recurring"]:
+        complete_task(task_id, bump_streak=False)
+    else:
+        update_task(task_id, "sent")
 
 
 def advance_escalation(task_id: int) -> Optional[str]:

@@ -16,8 +16,11 @@ from db import (
     clear_task,
     complete_task,
     ensure_user,
+    get_task,
+    get_user,
     get_user_tasks,
     log_call,
+    update_user_phone,
 )
 from parser import parse_reminder
 from plugins import PlatformPlugin
@@ -183,6 +186,10 @@ class WhatsAppPlugin(PlatformPlugin):
 
         # Auto-register user
         ensure_user(user_id, sender_name, "whatsapp")
+        # A WhatsApp user's id is their phone number, so calls work with no /setphone step
+        existing = get_user(user_id)
+        if existing is not None and not existing["phone"]:
+            update_user_phone(user_id, user_id)
 
         try:
             # Help
@@ -193,7 +200,7 @@ class WhatsAppPlugin(PlatformPlugin):
                     "- _drink water at 3pm_\n"
                     "- _call mom tomorrow at 9am_\n\n"
                     "*All-day (no time = escalates):*\n"
-                    "SMS 8am -> Telegram noon -> calls 6pm\n"
+                    "SMS 8am -> WhatsApp noon -> calls 6pm\n"
                     "- _submit report tomorrow_\n\n"
                     "*Recurring:*\n"
                     "- _exercise daily at 7am_\n"
@@ -202,7 +209,8 @@ class WhatsAppPlugin(PlatformPlugin):
                     "*Commands:*\n"
                     "- *list* - see pending tasks\n"
                     "- *clear 123* - clear by ID\n"
-                    "- *clear all* - clear all tasks"
+                    "- *clear all* - clear all tasks\n"
+                    "- *done* or *done 123* - mark a task complete"
                 )
                 return
 
@@ -240,10 +248,29 @@ class WhatsAppPlugin(PlatformPlugin):
                     self.send_message(user_id, f"Task {task_id} not found or doesn't belong to you.")
                 return
 
-            # Done
-            done_match = re.match(r'^done\s+(\d+)$', body_lower)
-            if done_match:
-                task_id = int(done_match.group(1))
+            # Done: "done 12", or bare "done" when there is exactly one pending task
+            done_match = re.match(r'^(?:done|/done)\s+(\d+)$', body_lower)
+            bare_done = body_lower in ("done", "/done", "complete")
+            if done_match or bare_done:
+                if done_match:
+                    task_id = int(done_match.group(1))
+                else:
+                    pending = get_user_tasks(user_id)
+                    if len(pending) == 1:
+                        task_id = pending[0]["id"]
+                    elif not pending:
+                        self.send_message(user_id, "You have no pending tasks.")
+                        return
+                    else:
+                        ids = ", ".join(str(t["id"]) for t in pending[:10])
+                        self.send_message(user_id,
+                            f"You have several pending tasks ({ids}). Reply _done <id>_ for the one you finished."
+                        )
+                        return
+                task = get_task(task_id)
+                if task is None or task["user_id"] != user_id:
+                    self.send_message(user_id, f"Task {task_id} not found or doesn't belong to you.")
+                    return
                 is_recurring, next_time, streak = complete_task(task_id)
                 if is_recurring:
                     self.send_message(user_id,
@@ -293,7 +320,7 @@ class WhatsAppPlugin(PlatformPlugin):
                 elif is_allday:
                     self.send_message(user_id,
                         f"Got it! I'll remind you to '{parsed['task']}' on {time_str[:6]}. "
-                        "SMS in the morning, Telegram at noon, then calls in the evening!"
+                        "SMS in the morning, WhatsApp at noon, then calls in the evening!"
                     )
                 else:
                     self.send_message(user_id,

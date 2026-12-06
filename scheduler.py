@@ -14,6 +14,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from config import Config
 from db import (
     advance_escalation,
+    finish_reminder,
     get_allday_tasks_for_escalation,
     get_pending_tasks,
     get_task_daily_calls,
@@ -22,6 +23,7 @@ from db import (
     log_call,
     update_task_time,
 )
+from parser import ALLDAY_START_HOUR
 from plugins import PluginRegistry
 
 logger = logging.getLogger(__name__)
@@ -39,6 +41,12 @@ def get_next_interval(attempts: int) -> float:
     jitter = base_minutes * 0.2
     actual_minutes = base_minutes + random.uniform(-jitter, jitter)
     return max(1, actual_minutes)
+
+
+def messaging_channel(user) -> str:
+    """Text channel matching the platform the user signed up on (telegram or whatsapp)."""
+    platform = user["platform"] if user and user["platform"] else "telegram"
+    return platform if platform in ("telegram", "whatsapp") else "telegram"
 
 
 def is_quiet_hours(user) -> bool:
@@ -119,7 +127,7 @@ def check_tasks(registry: PluginRegistry, config: Config) -> None:
         # Check daily call cap
         daily_calls = get_task_daily_calls(task_id)
         if daily_calls >= config.MAX_DAILY_CALLS:
-            tomorrow = (now + timedelta(days=1)).replace(hour=8, minute=0, second=0, microsecond=0)
+            tomorrow = (now + timedelta(days=1)).replace(hour=ALLDAY_START_HOUR, minute=0, second=0, microsecond=0)
             update_task_time(task_id, tomorrow)
             continue
 
@@ -130,7 +138,7 @@ def check_tasks(registry: PluginRegistry, config: Config) -> None:
             channel = "call"
         else:
             target = user_id
-            channel = "telegram"
+            channel = messaging_channel(user)
 
         reminder_msg = f"Reminder: {message}.\nReply /done {task_id} when completed."
         logger.info(f"Task {task_id}: sending via {channel} to {target[:6]}...")
@@ -138,6 +146,9 @@ def check_tasks(registry: PluginRegistry, config: Config) -> None:
 
         if success:
             log_call(task_id, user_id, channel, "sent")
+            if not config.REPEAT_REMINDERS:
+                finish_reminder(task_id)
+                continue
             new_attempts = increment_task_attempts(task_id)
             next_interval = get_next_interval(new_attempts)
             new_time = now + timedelta(minutes=next_interval)
@@ -145,9 +156,13 @@ def check_tasks(registry: PluginRegistry, config: Config) -> None:
         else:
             # Call failed — fall back to Telegram immediately
             if channel == "call":
-                fallback = registry.send("telegram", user_id, reminder_msg)
+                fallback = registry.send(messaging_channel(user), user_id, reminder_msg)
                 if fallback:
-                    log_call(task_id, user_id, "telegram", "fallback_from_call")
+                    log_call(task_id, user_id, messaging_channel(user), "fallback_from_call")
+            if not config.REPEAT_REMINDERS:
+                # Still one-shot: close out so it isn't re-sent every 30s
+                finish_reminder(task_id)
+                continue
             new_attempts = increment_task_attempts(task_id)
             next_interval = get_next_interval(new_attempts)
             new_time = now + timedelta(minutes=next_interval)
@@ -183,8 +198,8 @@ def handle_allday_escalation(task, registry: PluginRegistry, config: Config, now
     # Escalation hours based on position in chain
     # Distribute across day: first stage at 8am, subsequent stages spaced out
     escalation_hours = {}
-    base_hour = 8
-    hour_step = max(1, (18 - 8) // max(1, len(chain) - 1)) if len(chain) > 1 else 0
+    base_hour = ALLDAY_START_HOUR
+    hour_step = max(1, (18 - base_hour) // max(1, len(chain) - 1)) if len(chain) > 1 else 0
     for i, ch in enumerate(chain):
         escalation_hours[ch] = base_hour + (i * hour_step)
 
@@ -204,15 +219,16 @@ def handle_allday_escalation(task, registry: PluginRegistry, config: Config, now
         if channel == "call":
             # Fall back to telegram
             reminder_msg = f"Reminder: {message}.\nReply /done {task_id} when completed."
-            registry.send("telegram", user_id, reminder_msg)
+            registry.send(messaging_channel(user), user_id, reminder_msg)
             return
 
-    # Dispatch
+    # Dispatch ("telegram" in the chain means "text message on the user's own platform")
     reminder_msg = f"Reminder: {message}.\nReply /done {task_id} when completed."
     if channel in phone_channels:
         target = user["phone"]
     else:
         target = user_id
+        channel = messaging_channel(user)
 
     kwargs = {}
     if channel == "call":
@@ -233,13 +249,21 @@ def handle_allday_escalation(task, registry: PluginRegistry, config: Config, now
             return
         daily_calls = get_task_daily_calls(task_id)
         if daily_calls >= config.MAX_DAILY_CALLS:
-            tomorrow = (now + timedelta(days=1)).replace(hour=8, minute=0, second=0, microsecond=0)
+            tomorrow = (now + timedelta(days=1)).replace(hour=ALLDAY_START_HOUR, minute=0, second=0, microsecond=0)
             update_task_time(task_id, tomorrow)
             return
 
     success = registry.send(channel, target, reminder_msg, **kwargs)
     if success:
         log_call(task_id, user_id, channel, "sent")
+
+    if not config.REPEAT_REMINDERS:
+        # One reminder only: no escalation to later channels, no call retries
+        if success:
+            finish_reminder(task_id)
+        else:
+            update_task_time(task_id, now + timedelta(minutes=1))
+        return
 
     # Advance stage and schedule next
     if channel != "call":

@@ -30,7 +30,9 @@ logger = logging.getLogger(__name__)
 app = Flask(__name__)
 
 _config = load_config()
-TWILIO_AUTH_TOKEN = _config.TWILIO_AUTH_TOKEN
+# Twilio's signature check can't validate Telnyx webhooks (different scheme), so it is
+# skipped when Telnyx handles the calls. TODO: verify Telnyx's Ed25519 signature instead.
+TWILIO_AUTH_TOKEN = None if _config.VOICE_PROVIDER == "telnyx" else _config.TWILIO_AUTH_TOKEN
 DEBUG_MODE = os.getenv("FLASK_DEBUG", "false").lower() == "true"
 
 
