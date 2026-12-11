@@ -9,6 +9,7 @@ import re
 from typing import Optional
 
 import requests
+from base64 import urlsafe_b64encode
 
 from config import Config
 from plugins import PlatformPlugin
@@ -66,7 +67,7 @@ class TelnyxCallPlugin(PlatformPlugin):
                 data={
                     "To": target,
                     "From": self._phone,
-                    "Url": f"{self._base_url}/voice?task_id={task_id}",
+                    "Url": f"{self._base_url}/voice?task_id={task_id}&msg={urlsafe_b64encode((kwargs.get('task_text') or '').encode()).decode()}",
                     "StatusCallback": f"{self._base_url}/call-status?task_id={task_id}",
                     "StatusCallbackEvent": "completed",
                 },

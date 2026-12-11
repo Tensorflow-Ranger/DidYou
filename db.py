@@ -67,6 +67,7 @@ def init_db(db_path: str) -> None:
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS tasks (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
+        num INTEGER,
         message TEXT NOT NULL,
         user_id TEXT NOT NULL,
         time TEXT NOT NULL,
@@ -98,6 +99,33 @@ def init_db(db_path: str) -> None:
         external_id TEXT,
         created_at TEXT DEFAULT (datetime('now')),
         FOREIGN KEY (task_id) REFERENCES tasks(id)
+    )
+    """)
+
+    # Finished tasks used to be kept with status done/cancelled/sent; drop them so their numbers free up
+    cursor.execute("DELETE FROM tasks WHERE status IN ('done', 'cancelled', 'sent')")
+
+    # Per-user task numbers (what users see); `id` stays the internal key
+    cols = [r["name"] for r in cursor.execute("PRAGMA table_info(tasks)").fetchall()]
+    if "num" not in cols:
+        cursor.execute("ALTER TABLE tasks ADD COLUMN num INTEGER")
+    cursor.execute("SELECT id, user_id FROM tasks WHERE num IS NULL ORDER BY id")
+    for row in cursor.fetchall():
+        cursor.execute("UPDATE tasks SET num=? WHERE id=?", (_next_user_num(cursor, row["user_id"]), row["id"]))
+    cursor.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_user_num ON tasks(user_id, num)")
+
+    # Google Calendar: each user's secret iCal link, and which (DY) event occurrences became tasks
+    user_cols = [r["name"] for r in cursor.execute("PRAGMA table_info(users)").fetchall()]
+    if "ical_url" not in user_cols:
+        cursor.execute("ALTER TABLE users ADD COLUMN ical_url TEXT")
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS calendar_events (
+        user_id TEXT NOT NULL,
+        event_key TEXT NOT NULL,
+        task_id INTEGER,
+        start_time TEXT NOT NULL,
+        created_at TEXT DEFAULT (datetime('now')),
+        PRIMARY KEY (user_id, event_key)
     )
     """)
 
@@ -147,6 +175,32 @@ def update_user_phone(user_id: str, phone: str) -> bool:
 
 # pf:ensures:db.add_task_returns_id_or_none Returns task_id or None on duplicate
 # pf:never:db.never_raise_on_duplicate NEVER raise exception on duplicate task
+def _next_user_num(cursor, user_id: str) -> int:
+    """Smallest unused task number for this user (1, 2, 3...), reused after tasks are removed."""
+    cursor.execute("SELECT num FROM tasks WHERE user_id=? AND num IS NOT NULL ORDER BY num", (user_id,))
+    expected = 1
+    for row in cursor.fetchall():
+        if row["num"] != expected:
+            break
+        expected += 1
+    return expected
+
+
+def get_task_by_num(user_id: str, num: int) -> Optional[sqlite3.Row]:
+    """Look up one of a user's tasks by the number they see (not the internal id)."""
+    conn = _get_conn()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM tasks WHERE user_id=? AND num=?", (user_id, num))
+    return cursor.fetchone()
+
+
+def delete_task(task_id: int) -> None:
+    """Remove a task row so its number can be reused. call_log is kept (per-user daily call counts)."""
+    conn = _get_conn()
+    conn.execute("DELETE FROM tasks WHERE id=?", (task_id,))
+    conn.commit()
+
+
 def add_task(
     message: str,
     user_id: str,
@@ -165,19 +219,19 @@ def add_task(
     cursor = conn.cursor()
     escalation_stage = 'sms' if is_allday else None
     insert_sql = """INSERT INTO tasks
-               (message, user_id, time, status, attempts, is_recurring,
+               (num, message, user_id, time, status, attempts, is_recurring,
                 recurrence_type, recurrence_time, recurrence_day, streak,
                 is_allday, escalation_stage)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
     params = (message, user_id, time, "pending", 0,
               1 if is_recurring else 0, recurrence_type, recurrence_time,
               recurrence_day, 0, 1 if is_allday else 0, escalation_stage)
     try:
-        cursor.execute(insert_sql, params)
+        cursor.execute(insert_sql, (_next_user_num(cursor, user_id),) + params)
         conn.commit()
         return cursor.lastrowid
     except sqlite3.IntegrityError:
-        pass
+        conn.rollback()
 
     # Duplicate (message, user_id). Only a still-pending task blocks a new one;
     # a finished (done/cancelled) task is cleared out so the wording can be reused.
@@ -191,7 +245,7 @@ def add_task(
     cursor.execute("DELETE FROM call_log WHERE task_id=?", (old["id"],))
     cursor.execute("DELETE FROM tasks WHERE id=?", (old["id"],))
     try:
-        cursor.execute(insert_sql, params)
+        cursor.execute(insert_sql, (_next_user_num(cursor, user_id),) + params)
         conn.commit()
         return cursor.lastrowid
     except sqlite3.IntegrityError:
@@ -220,24 +274,21 @@ def get_user_tasks(user_id: str) -> List[sqlite3.Row]:
     conn = _get_conn()
     cursor = conn.cursor()
     cursor.execute(
-        "SELECT * FROM tasks WHERE user_id=? AND status='pending' ORDER BY time",
+        "SELECT * FROM tasks WHERE user_id=? AND status='pending' ORDER BY num",
         (user_id,)
     )
     return cursor.fetchall()
 
 
-def clear_task(task_id: int, user_id: str) -> bool:
+def clear_task(num: int, user_id: str) -> bool:
     """
-    Cancel a task by ID (ownership check).
-    Returns True if cleared, False if not found or not owned.
+    Delete one of the user's tasks by its number (ownership is implicit).
+    Returns True if cleared, False if the user has no task with that number.
     """
-    conn = _get_conn()
-    cursor = conn.cursor()
-    task = get_task(task_id)
-    if task is None or task["user_id"] != user_id:
+    task = get_task_by_num(user_id, num)
+    if task is None:
         return False
-    cursor.execute("UPDATE tasks SET status='cancelled' WHERE id=?", (task_id,))
-    conn.commit()
+    delete_task(task["id"])
     return True
 
 
@@ -251,7 +302,7 @@ def clear_all_tasks(user_id: str) -> int:
     )
     count = cursor.fetchone()[0]
     cursor.execute(
-        "UPDATE tasks SET status='cancelled' WHERE user_id=? AND status='pending'",
+        "DELETE FROM tasks WHERE user_id=? AND status='pending'",
         (user_id,)
     )
     conn.commit()
@@ -261,7 +312,7 @@ def clear_all_tasks(user_id: str) -> int:
 def complete_task(task_id: int, bump_streak: bool = True):
     """
     Complete a task. For recurring tasks, reschedules to next occurrence.
-    For one-time tasks, marks as done.
+    For one-time tasks, deletes the row so its number is freed.
     Returns: (is_recurring, next_time_str or None, new_streak or None)
     """
     conn = _get_conn()
@@ -274,7 +325,7 @@ def complete_task(task_id: int, bump_streak: bool = True):
     is_allday = task["is_allday"]
 
     if not is_recurring:
-        cursor.execute("UPDATE tasks SET status='done' WHERE id=?", (task_id,))
+        cursor.execute("DELETE FROM tasks WHERE id=?", (task_id,))
         conn.commit()
         return (False, None, None)
 
@@ -333,7 +384,7 @@ def complete_task(task_id: int, bump_streak: bool = True):
 def finish_reminder(task_id: int) -> None:
     """
     Close out a task after its single reminder when REPEAT_REMINDERS is off.
-    One-time tasks become 'sent'; recurring tasks are rescheduled to their next
+    One-time tasks are deleted (freeing their number); recurring tasks are rescheduled to their next
     occurrence without counting as completed (no streak bump).
     """
     task = get_task(task_id)
@@ -342,7 +393,7 @@ def finish_reminder(task_id: int) -> None:
     if task["is_recurring"]:
         complete_task(task_id, bump_streak=False)
     else:
-        update_task(task_id, "sent")
+        delete_task(task_id)
 
 
 def advance_escalation(task_id: int) -> Optional[str]:
@@ -464,3 +515,50 @@ def get_allday_tasks_for_escalation() -> List[sqlite3.Row]:
         (f"{today}%",)
     )
     return cursor.fetchall()
+
+
+# ----------------------------------------------------------------------------
+# Google Calendar (secret iCal link) support
+# ----------------------------------------------------------------------------
+
+def set_user_ical_url(user_id: str, url: Optional[str]) -> None:
+    """Store (or clear, with None) the user's secret iCal link. Clearing also forgets imported events."""
+    conn = _get_conn()
+    conn.execute("UPDATE users SET ical_url=? WHERE user_id=?", (url, user_id))
+    if url is None:
+        conn.execute("DELETE FROM calendar_events WHERE user_id=?", (user_id,))
+    conn.commit()
+
+
+def get_calendar_users() -> List[sqlite3.Row]:
+    """Users who have linked a calendar."""
+    conn = _get_conn()
+    return conn.execute("SELECT * FROM users WHERE ical_url IS NOT NULL AND ical_url != ''").fetchall()
+
+
+def get_calendar_events(user_id: str) -> List[sqlite3.Row]:
+    """Event occurrences already imported for this user."""
+    conn = _get_conn()
+    return conn.execute("SELECT * FROM calendar_events WHERE user_id=?", (user_id,)).fetchall()
+
+
+def record_calendar_event(user_id: str, event_key: str, task_id: int, start_time: str) -> None:
+    conn = _get_conn()
+    conn.execute(
+        "INSERT OR REPLACE INTO calendar_events (user_id, event_key, task_id, start_time) VALUES (?, ?, ?, ?)",
+        (user_id, event_key, task_id, start_time),
+    )
+    conn.commit()
+
+
+def forget_calendar_event(user_id: str, event_key: str) -> None:
+    conn = _get_conn()
+    conn.execute("DELETE FROM calendar_events WHERE user_id=? AND event_key=?", (user_id, event_key))
+    conn.commit()
+
+
+def prune_calendar_events(before_iso: str) -> None:
+    """Drop bookkeeping rows for occurrences that started before the given time."""
+    conn = _get_conn()
+    conn.execute("DELETE FROM calendar_events WHERE start_time < ?", (before_iso,))
+    conn.commit()

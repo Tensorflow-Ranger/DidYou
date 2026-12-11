@@ -13,16 +13,15 @@ from config import Config
 from db import (
     add_task,
     clear_all_tasks,
-    clear_task,
-    complete_task,
     ensure_user,
-    get_task,
     get_user,
     get_user_tasks,
     log_call,
     update_user_phone,
 )
 from parser import parse_reminder
+from calcmds import calendar_command
+from taskcmds import IDS_PATTERN, clear_command, done_command, parse_nums
 from plugins import PlatformPlugin
 
 logger = logging.getLogger(__name__)
@@ -208,10 +207,17 @@ class WhatsAppPlugin(PlatformPlugin):
                     "- _pay rent monthly on 1st at 10am_\n\n"
                     "*Commands:*\n"
                     "- *list* - see pending tasks\n"
-                    "- *clear 123* - clear by ID\n"
+                    "- *clear 3* or *clear 1 2 3* - clear by number\n"
                     "- *clear all* - clear all tasks\n"
-                    "- *done* or *done 123* - mark a task complete"
+                    "- *done* or *done 3* or *done 1 2 3* - mark tasks complete\n"
+                    "- *calendar* - remind me about Google Calendar events ending in (DY)"
                 )
+                return
+
+            # Calendar: "calendar", "calendar <secret iCal link>", "calendar off"
+            cal_match = re.match(r'^/?calendar(?:\s+((?:https?|webcal)://\S+|off|stop|remove|unlink|disconnect))?\s*$', body, re.IGNORECASE | re.DOTALL)
+            if cal_match:
+                self.send_message(user_id, calendar_command(user_id, cal_match.group(1) or ""))
                 return
 
             # List
@@ -221,11 +227,11 @@ class WhatsAppPlugin(PlatformPlugin):
                     self.send_message(user_id, "You have no pending tasks.")
                 else:
                     task_list = "\n".join([
-                        f"- [{t['id']}] {t['message']} (due {t['time'][:16]})"
+                        f"- [{t['num']}] {t['message']} (due {t['time'][:16]})"
                         for t in tasks[:10]
                     ])
                     self.send_message(user_id,
-                        f"Your pending tasks:\n{task_list}\n\nTo clear: _clear 123_ or _clear all_"
+                        f"Your pending tasks:\n{task_list}\n\nTo clear: _clear 1_ or _clear 1 2_ or _clear all_"
                     )
                 return
 
@@ -238,46 +244,32 @@ class WhatsAppPlugin(PlatformPlugin):
                     self.send_message(user_id, "No pending tasks to clear.")
                 return
 
-            # Clear specific
-            clear_match = re.match(r'^clear\s+(\d+)$', body_lower)
+            # Clear specific: "clear 3", "clear 1 2 3", "clear 1,2"
+            clear_match = re.match(rf'^clear\s+{IDS_PATTERN}$', body_lower)
             if clear_match:
-                task_id = int(clear_match.group(1))
-                if clear_task(task_id, user_id):
-                    self.send_message(user_id, f"Task {task_id} cleared.")
-                else:
-                    self.send_message(user_id, f"Task {task_id} not found or doesn't belong to you.")
+                self.send_message(user_id, clear_command(user_id, parse_nums(clear_match.group(1))))
                 return
 
-            # Done: "done 12", or bare "done" when there is exactly one pending task
-            done_match = re.match(r'^(?:done|/done)\s+(\d+)$', body_lower)
+            # Done: "done 3", "done 1 2 3", or bare "done" when there is exactly one pending task
+            done_match = re.match(rf'^/?(?:done|complete)\s+{IDS_PATTERN}$', body_lower)
             bare_done = body_lower in ("done", "/done", "complete")
             if done_match or bare_done:
                 if done_match:
-                    task_id = int(done_match.group(1))
+                    nums = parse_nums(done_match.group(1))
                 else:
                     pending = get_user_tasks(user_id)
                     if len(pending) == 1:
-                        task_id = pending[0]["id"]
+                        nums = [pending[0]["num"]]
                     elif not pending:
                         self.send_message(user_id, "You have no pending tasks.")
                         return
                     else:
-                        ids = ", ".join(str(t["id"]) for t in pending[:10])
+                        ids = ", ".join(str(t["num"]) for t in pending[:10])
                         self.send_message(user_id,
-                            f"You have several pending tasks ({ids}). Reply _done <id>_ for the one you finished."
+                            f"You have several pending tasks ({ids}). Reply _done <number>_ (or _done 1 2 3_) for the ones you finished."
                         )
                         return
-                task = get_task(task_id)
-                if task is None or task["user_id"] != user_id:
-                    self.send_message(user_id, f"Task {task_id} not found or doesn't belong to you.")
-                    return
-                is_recurring, next_time, streak = complete_task(task_id)
-                if is_recurring:
-                    self.send_message(user_id,
-                        f"Task {task_id} completed! Streak: {streak}\nNext: {next_time}"
-                    )
-                else:
-                    self.send_message(user_id, f"Task {task_id} marked done!")
+                self.send_message(user_id, done_command(user_id, nums))
                 return
 
             # Parse as new task

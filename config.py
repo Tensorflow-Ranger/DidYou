@@ -34,6 +34,7 @@ class Config:
     REPEAT_REMINDERS: bool = False
     DEFAULT_TIMEZONE: str = "Asia/Kolkata"
     ENABLED_PLUGINS: List[str] = field(default_factory=list)
+    CALENDAR_POLL_MINUTES: int = 5
 
 
 # pf:never:config.never_crash_on_missing NEVER crash on missing optional env vars
@@ -94,4 +95,5 @@ def load_config() -> Config:
         REPEAT_REMINDERS=os.getenv("REPEAT_REMINDERS", "false").strip().lower() in ("1", "true", "yes", "on"),
         DEFAULT_TIMEZONE=os.getenv("DEFAULT_TIMEZONE", "Asia/Kolkata"),
         ENABLED_PLUGINS=enabled_plugins,
+        CALENDAR_POLL_MINUTES=max(1, int(os.getenv("CALENDAR_POLL_MINUTES", "5"))),
     )

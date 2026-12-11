@@ -140,9 +140,9 @@ def check_tasks(registry: PluginRegistry, config: Config) -> None:
             target = user_id
             channel = messaging_channel(user)
 
-        reminder_msg = f"Reminder: {message}.\nReply /done {task_id} when completed."
+        reminder_msg = f"Reminder: {message}.\nReply /done {task['num']} when completed."
         logger.info(f"Task {task_id}: sending via {channel} to {target[:6]}...")
-        success = registry.send(channel, target, reminder_msg, task_id=task_id, call=(channel == "call"))
+        success = registry.send(channel, target, reminder_msg, task_id=task_id, call=(channel == "call"), task_text=message)
 
         if success:
             log_call(task_id, user_id, channel, "sent")
@@ -218,12 +218,12 @@ def handle_allday_escalation(task, registry: PluginRegistry, config: Config, now
             return
         if channel == "call":
             # Fall back to telegram
-            reminder_msg = f"Reminder: {message}.\nReply /done {task_id} when completed."
+            reminder_msg = f"Reminder: {message}.\nReply /done {task['num']} when completed."
             registry.send(messaging_channel(user), user_id, reminder_msg)
             return
 
     # Dispatch ("telegram" in the chain means "text message on the user's own platform")
-    reminder_msg = f"Reminder: {message}.\nReply /done {task_id} when completed."
+    reminder_msg = f"Reminder: {message}.\nReply /done {task['num']} when completed."
     if channel in phone_channels:
         target = user["phone"]
     else:
@@ -234,6 +234,7 @@ def handle_allday_escalation(task, registry: PluginRegistry, config: Config, now
     if channel == "call":
         kwargs["call"] = True
         kwargs["task_id"] = task_id
+        kwargs["task_text"] = message
 
         # Check call-specific constraints
         if attempts >= config.MAX_ATTEMPTS:
@@ -300,6 +301,18 @@ def start_scheduler(registry: PluginRegistry, config: Config) -> BackgroundSched
         replace_existing=True,
         args=[registry, config],
     )
+    from gcal import sync_calendars  # local import: gcal imports messaging_channel from here
+    scheduler.add_job(
+        sync_calendars,
+        'interval',
+        minutes=config.CALENDAR_POLL_MINUTES,
+        id='sync_calendars',
+        replace_existing=True,
+        args=[registry, config],
+        next_run_time=datetime.now(),
+        max_instances=1,
+        coalesce=True,
+    )
     scheduler.start()
-    logger.info("Scheduler started (30s interval)")
+    logger.info(f"Scheduler started (tasks every 30s, calendars every {config.CALENDAR_POLL_MINUTES} min)")
     return scheduler

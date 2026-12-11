@@ -14,14 +14,14 @@ from config import Config
 from db import (
     add_task,
     clear_all_tasks,
-    clear_task,
-    complete_task,
     ensure_user,
     get_user_tasks,
     log_call,
     update_user_phone,
 )
 from parser import parse_reminder
+from calcmds import calendar_command
+from taskcmds import IDS_PATTERN, clear_command, done_command, parse_nums
 from plugins import PlatformPlugin
 
 logger = logging.getLogger(__name__)
@@ -193,10 +193,11 @@ class TelegramPlugin(PlatformPlugin):
                 "Commands:\n"
                 "/help - Show this help\n"
                 "/list - Show pending tasks\n"
-                "/done N - Mark task N done\n"
-                "/clear N - Cancel task N\n"
+                "/done N [N ...] - Mark tasks done (e.g. /done 1 2)\n"
+                "/clear N [N ...] - Cancel tasks (e.g. /clear 1,2)\n"
                 "/clear all - Cancel all tasks\n"
-                "/setphone +XXXX - Set phone for SMS/calls"
+                "/setphone +XXXX - Set phone for SMS/calls\n"
+                "/calendar - Remind me about Google Calendar events ending in (DY)"
             )
             return
 
@@ -215,10 +216,11 @@ class TelegramPlugin(PlatformPlugin):
                 "- _pay rent monthly on 1st_\n\n"
                 "*Commands:*\n"
                 "/list - pending tasks\n"
-                "/done N - mark done\n"
-                "/clear N - cancel task\n"
+                "/done N [N ...] - mark done\n"
+                "/clear N [N ...] - cancel tasks\n"
                 "/clear all - cancel all\n"
-                "/setphone +XX - for SMS/calls"
+                "/setphone +XX - for SMS/calls\n"
+                "/calendar - link Google Calendar ((DY) events)"
             )
             return
 
@@ -239,6 +241,12 @@ class TelegramPlugin(PlatformPlugin):
             self.send_message(chat_id, f"Phone saved (ending {phone[-4:]}). SMS/call escalation now available.")
             return
 
+        # /calendar [link|off]  (the link is case-sensitive, so pass the original text)
+        cal_match = re.match(r'^/?calendar(?:@\w+)?(?:\s+((?:https?|webcal)://\S+|off|stop|remove|unlink|disconnect))?\s*$', text, re.IGNORECASE | re.DOTALL)
+        if cal_match:
+            self.send_message(chat_id, calendar_command(chat_id, cal_match.group(1) or ""))
+            return
+
         # /list
         if text_lower in ("/list", "list", "tasks"):
             tasks = get_user_tasks(chat_id)
@@ -246,12 +254,12 @@ class TelegramPlugin(PlatformPlugin):
                 self.send_message(chat_id, "You have no pending tasks.")
             else:
                 task_list = "\n".join([
-                    f"- [{t['id']}] {t['message']} (due {t['time'][:16]})"
+                    f"- [{t['num']}] {t['message']} (due {t['time'][:16]})"
                     for t in tasks[:10]
                 ])
                 self.send_message(chat_id,
                     f"Your pending tasks:\n{task_list}\n\n"
-                    "/done N - mark done\n/clear N - cancel"
+                    "/done N [N ...] - mark done\n/clear N [N ...] - cancel"
                 )
             return
 
@@ -264,47 +272,28 @@ class TelegramPlugin(PlatformPlugin):
                 self.send_message(chat_id, "No pending tasks to clear.")
             return
 
-        # /clear N
-        clear_match = re.match(r'^/?(clear|cancel)\s+(\d+)$', text_lower)
+        # /clear N [N ...]  e.g. "/clear 1 2 3", "/clear 1,2"
+        clear_match = re.match(rf'^/?(clear|cancel)\s+{IDS_PATTERN}$', text_lower)
         if clear_match:
-            task_id = int(clear_match.group(2))
-            if clear_task(task_id, chat_id):
-                self.send_message(chat_id, f"Task {task_id} cleared.")
-            else:
-                self.send_message(chat_id, f"Task {task_id} not found or doesn't belong to you.")
+            self.send_message(chat_id, clear_command(chat_id, parse_nums(clear_match.group(2))))
             return
 
-        # /done N or just "done" (completes most recent task if only one)
-        done_match = re.match(r'^/?(done|complete)\s+(\d+)$', text_lower)
+        # /done N [N ...] or just "done" (completes the only pending task)
+        done_match = re.match(rf'^/?(done|complete)\s+{IDS_PATTERN}$', text_lower)
         if done_match:
-            task_id = int(done_match.group(2))
-            is_recurring, next_time, streak = complete_task(task_id)
-            if is_recurring:
-                self.send_message(chat_id,
-                    f"Task {task_id} completed! Streak: {streak}\n"
-                    f"Next: {next_time}"
-                )
-            else:
-                self.send_message(chat_id, f"Task {task_id} marked done!")
+            self.send_message(chat_id, done_command(chat_id, parse_nums(done_match.group(2))))
             return
 
         if text_lower in ("done", "/done", "complete"):
             tasks = get_user_tasks(chat_id)
             if len(tasks) == 1:
-                task_id = tasks[0]["id"]
-                is_recurring, next_time, streak = complete_task(task_id)
-                if is_recurring:
-                    self.send_message(chat_id,
-                        f"Task {task_id} completed! Streak: {streak}\nNext: {next_time}"
-                    )
-                else:
-                    self.send_message(chat_id, f"Task {task_id} marked done!")
+                self.send_message(chat_id, done_command(chat_id, [tasks[0]["num"]]))
             elif len(tasks) == 0:
                 self.send_message(chat_id, "No pending tasks.")
             else:
-                task_list = "\n".join([f"- [{t['id']}] {t['message']}" for t in tasks[:10]])
+                task_list = "\n".join([f"- [{t['num']}] {t['message']}" for t in tasks[:10]])
                 self.send_message(chat_id,
-                    f"Which task? Reply /done N\n\n{task_list}"
+                    f"Which task? Reply /done N (or /done 1 2 3)\n\n{task_list}"
                 )
             return
 

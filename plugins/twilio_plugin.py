@@ -7,6 +7,7 @@ import re
 from typing import Optional
 
 import requests
+from base64 import urlsafe_b64encode
 
 from config import Config
 from plugins import PlatformPlugin
@@ -73,7 +74,7 @@ class TwilioPlugin(PlatformPlugin):
             return None
 
         if kwargs.get("call"):
-            return self._make_call(target, kwargs.get("task_id"), message)
+            return self._make_call(target, kwargs.get("task_id"), kwargs.get("task_text") or "")
         else:
             return self._send_sms(target, message)
 
@@ -108,7 +109,9 @@ class TwilioPlugin(PlatformPlugin):
         """Initiate voice call via Twilio REST API."""
         try:
             url = f"https://api.twilio.com/2010-04-01/Accounts/{self._sid}/Calls.json"
-            voice_url = f"{self._base_url}/voice?task_id={task_id}" if self._base_url and task_id else None
+            # Task text rides along in the URL: one-time tasks are deleted right after the call is placed,
+            # so /voice can't rely on looking the task up when the user answers.
+            voice_url = f"{self._base_url}/voice?task_id={task_id}&msg={urlsafe_b64encode(message.encode()).decode()}" if self._base_url and task_id else None
             if not voice_url:
                 logger.error("Cannot make call: BASE_URL not configured")
                 return None

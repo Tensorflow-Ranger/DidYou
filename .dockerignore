@@ -1,0 +1,13 @@
+.env
+.env.*
+*.pem
+.venv
+venv
+__pycache__
+.git
+.gitignore
+.aretta-code
+.aretta.json
+tasks.db*
+commands.txt
+.DS_Store

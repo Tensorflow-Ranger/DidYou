@@ -9,6 +9,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 import logging
 import traceback
+import base64
 import os
 
 from config import load_config
@@ -81,6 +82,16 @@ def validate_twilio_request(f):
 # Voice Call Endpoints
 # ============================================================================
 
+def _decode_msg(encoded):
+    """Decode the base64url task text the call plugins put in the /voice URL (survives signature checks)."""
+    if not encoded:
+        return None
+    try:
+        return base64.urlsafe_b64decode(encoded.encode()).decode() or None
+    except Exception:
+        return None
+
+
 @app.route("/voice", methods=["GET", "POST"])
 @validate_twilio_request
 def voice():
@@ -95,7 +106,8 @@ def voice():
 
     try:
         task = get_task(int(task_id)) if task_id else None
-        task_message = task["message"] if task else "your task"
+        # One-time tasks are deleted once the call is placed, so fall back to the text passed in the URL
+        task_message = (task["message"] if task else None) or _decode_msg(request.args.get("msg")) or "your task"
 
         response = VoiceResponse()
         gather = Gather(

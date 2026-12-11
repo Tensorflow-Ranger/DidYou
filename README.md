@@ -17,6 +17,14 @@ Regular reminders are easy to ignore. A notification pops up, you swipe it away,
 - **Daily call cap** — Max 5 calls per day per task (configurable)
 - **IST timezone** — All times in Indian Standard Time
 
+## Google Calendar
+
+Add **(DY)** to the end of any Google Calendar event title (e.g. `Gym (DY)`) and DidYou reminds you when the event starts. All-day events are reminded once at 9 AM, with no escalation.
+
+To link a calendar, send the bot `calendar <link>` (or `/calendar <link>` on Telegram). The link is the calendar's **Secret address in iCal format**, found in Google Calendar under Settings > your calendar > Integrate calendar. Send `calendar off` to unlink.
+
+The bot checks linked calendars every 5 minutes (`CALENDAR_POLL_MINUTES`) and creates tasks for events starting in the next 36 hours. If an event is moved, deleted or loses its (DY) tag before it starts, its reminder is updated or removed.
+
 ## Setup
 
 ### Requirements
