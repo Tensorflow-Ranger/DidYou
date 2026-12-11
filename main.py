@@ -25,6 +25,9 @@ logging.basicConfig(
     format='%(asctime)s [%(levelname)s] %(name)s: %(message)s',
     datefmt='%Y-%m-%d %H:%M:%S'
 )
+# HTTP client debug lines include full request URLs, which carry secrets
+# (the Telegram bot token, users' secret calendar links), so keep them quiet.
+logging.getLogger("urllib3").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
 
