@@ -9,7 +9,7 @@ Regular reminders are easy to ignore. A notification pops up, you swipe it away,
 ## Features
 
 - **Persistent phone calls** — Calls you repeatedly with expanding intervals (1min → 5min → 15min → 30min → 1hr → 2hr → 4hr)
-- **Voice + Speech recognition** — Say "done" or press 1 to mark complete
+- **Keypad confirmation** — Press 1 to mark complete, 2 to be reminded later; no input never completes a task
 - **WhatsApp task creation** — Text your tasks in natural language
 - **Recurring tasks** — Daily, weekdays, weekly, monthly with streak tracking
 - **All-day tasks** — No specific time? Get SMS at 8am, WhatsApp at noon, calls at 6pm
@@ -227,9 +227,9 @@ submit report tomorrow      ✗ (parsed as timed task)
 
 1. Scheduler checks tasks every 30 seconds
 2. If task is due → make call with TwiML voice prompt
-3. User says "done" / presses 1 → task marked complete
-4. User says "snooze" / presses 2 → retry with reset intervals
-5. No answer → retry with expanding interval
+3. User presses 1 → task marked complete
+4. User presses 2, or nothing → call again with expanding interval
+5. No answer → task stays in `/list` (called again only if `REPEAT_REMINDERS=true`)
 6. Repeat until done or max attempts (20)
 
 ### All-Day Escalation

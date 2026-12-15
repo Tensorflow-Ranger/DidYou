@@ -5,7 +5,7 @@ parse_reminder moved to parser.py, WhatsApp moved to plugins/whatsapp_plugin.py.
 """
 from flask import Flask, request, abort
 from functools import wraps
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 import logging
 import traceback
@@ -17,8 +17,9 @@ from db import (
     get_task,
     complete_task,
     log_call,
-    update_task,
+    snooze_task,
 )
+from scheduler import get_next_interval
 
 # Configure logging
 logging.basicConfig(
@@ -110,22 +111,23 @@ def voice():
         task_message = (task["message"] if task else None) or _decode_msg(request.args.get("msg")) or "your task"
 
         response = VoiceResponse()
+        # Outside the Gather so nothing on the line can cut the task name off
+        response.say(f"Reminder: {task_message}.", voice="Polly.Joanna-Neural")
+        # Keypad only: speech recognition picked up noise and the prompt itself, overriding keypresses
         gather = Gather(
             num_digits=1,
-            input="speech dtmf",
+            input="dtmf",
+            timeout=8,
             action=f"/handle-input?task_id={task_id}",
-            speech_timeout="auto",
-            hints="done, yes, finished, complete, completed, no, not yet, skip, snooze",
-            language="en-US",
         )
         gather.say(
-            f"Reminder: {task_message}. "
-            "Say done or press 1 if you completed it. "
-            "Say snooze or press 2 to be reminded later.",
+            "Press 1 if you completed it. "
+            "Press 2 to be reminded later.",
             voice="Polly.Joanna-Neural"
         )
         response.append(gather)
-        response.say("I didn't hear anything. I'll remind you again later.", voice="Polly.Joanna-Neural")
+        # Reached only when nothing was pressed
+        response.redirect(f"/handle-input?task_id={task_id}", method="POST")
 
         return str(response), 200, {'Content-Type': 'text/xml'}
 
@@ -141,7 +143,7 @@ def voice():
 @app.route("/handle-input", methods=["POST"])
 @validate_twilio_request
 def handle_input():
-    """Handle DTMF or speech input from the call."""
+    """Handle keypad input from the call."""
     try:
         from twilio.twiml.voice_response import VoiceResponse
     except ImportError:
@@ -149,22 +151,12 @@ def handle_input():
 
     task_id = request.args.get("task_id")
     digit = request.form.get("Digits")
-    speech = request.form.get("SpeechResult", "").lower().strip()
 
-    logger.info(f"Handle-input for task_id={task_id}, digit={digit}, speech='{speech}'")
+    logger.info(f"Handle-input for task_id={task_id}, digit={digit}")
 
     try:
         response = VoiceResponse()
-        task_complete = False
-
-        if digit == "1":
-            task_complete = True
-        elif digit == "2":
-            task_complete = False
-        elif speech:
-            done_phrases = ["done", "yes", "finished", "complete", "completed", "did it", "yep", "yeah"]
-            if any(phrase in speech for phrase in done_phrases):
-                task_complete = True
+        task_complete = digit == "1"
 
         if task_complete and task_id:
             is_recurring, next_time, streak = complete_task(int(task_id))
@@ -180,9 +172,13 @@ def handle_input():
                 )
             log_call(int(task_id), "", "call", "completed_by_user")
         else:
-            response.say("No problem. I'll remind you again later.", voice="Polly.Joanna-Neural")
-            if task_id:
-                log_call(int(task_id), "", "call", "snoozed")
+            reply = "No problem." if digit else "I didn't hear anything."
+            response.say(f"{reply} I'll remind you again later.", voice="Polly.Joanna-Neural")
+            task = get_task(int(task_id)) if task_id else None
+            if task:
+                minutes = get_next_interval(task["attempts"] or 0)
+                snooze_task(task["id"], datetime.now(ZoneInfo(_config.DEFAULT_TIMEZONE)) + timedelta(minutes=minutes))
+                log_call(task["id"], "", "call", "snoozed" if digit else "no_input")
 
         return str(response), 200, {'Content-Type': 'text/xml'}
 

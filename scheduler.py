@@ -148,6 +148,8 @@ def check_tasks(registry: PluginRegistry, config: Config) -> None:
             log_call(task_id, user_id, channel, "sent")
             if not config.REPEAT_REMINDERS:
                 finish_reminder(task_id)
+                if channel == "call":
+                    increment_task_attempts(task_id)
                 continue
             new_attempts = increment_task_attempts(task_id)
             next_interval = get_next_interval(new_attempts)
@@ -262,6 +264,8 @@ def handle_allday_escalation(task, registry: PluginRegistry, config: Config, now
         # One reminder only: no escalation to later channels, no call retries
         if success:
             finish_reminder(task_id)
+            if channel == "call":
+                increment_task_attempts(task_id)
         else:
             update_task_time(task_id, now + timedelta(minutes=1))
         return

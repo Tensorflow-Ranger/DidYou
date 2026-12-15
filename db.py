@@ -270,11 +270,11 @@ def get_pending_tasks() -> List[sqlite3.Row]:
 
 
 def get_user_tasks(user_id: str) -> List[sqlite3.Row]:
-    """Get pending tasks for one user."""
+    """Get one user's open tasks: still scheduled, or reminded but not yet confirmed done."""
     conn = _get_conn()
     cursor = conn.cursor()
     cursor.execute(
-        "SELECT * FROM tasks WHERE user_id=? AND status='pending' ORDER BY num",
+        "SELECT * FROM tasks WHERE user_id=? AND status IN ('pending', 'reminded') ORDER BY num",
         (user_id,)
     )
     return cursor.fetchall()
@@ -293,16 +293,16 @@ def clear_task(num: int, user_id: str) -> bool:
 
 
 def clear_all_tasks(user_id: str) -> int:
-    """Cancel all pending tasks for a user. Returns count cleared."""
+    """Cancel all open tasks for a user. Returns count cleared."""
     conn = _get_conn()
     cursor = conn.cursor()
     cursor.execute(
-        "SELECT COUNT(*) FROM tasks WHERE user_id=? AND status='pending'",
+        "SELECT COUNT(*) FROM tasks WHERE user_id=? AND status IN ('pending', 'reminded')",
         (user_id,)
     )
     count = cursor.fetchone()[0]
     cursor.execute(
-        "DELETE FROM tasks WHERE user_id=? AND status='pending'",
+        "DELETE FROM tasks WHERE user_id=? AND status IN ('pending', 'reminded')",
         (user_id,)
     )
     conn.commit()
@@ -370,11 +370,14 @@ def complete_task(task_id: int, bump_streak: bool = True):
 
     escalation_stage = 'sms' if is_allday else None
 
+    # An unconfirmed reschedule keeps today's call count, so snoozes stay under the daily cap
+    daily_calls = 0 if bump_streak else task["daily_calls"]
+
     cursor.execute(
         """UPDATE tasks
-           SET time=?, status='pending', attempts=0, daily_calls=0, streak=?, escalation_stage=?
+           SET time=?, status='pending', attempts=0, daily_calls=?, streak=?, escalation_stage=?
            WHERE id=?""",
-        (next_time.isoformat(), current_streak, escalation_stage, task_id)
+        (next_time.isoformat(), daily_calls, current_streak, escalation_stage, task_id)
     )
     conn.commit()
 
@@ -383,9 +386,9 @@ def complete_task(task_id: int, bump_streak: bool = True):
 
 def finish_reminder(task_id: int) -> None:
     """
-    Close out a task after its single reminder when REPEAT_REMINDERS is off.
-    One-time tasks are deleted (freeing their number); recurring tasks are rescheduled to their next
-    occurrence without counting as completed (no streak bump).
+    Stop re-sending a task after its single reminder when REPEAT_REMINDERS is off.
+    Being reminded is not completion: one-time tasks stay open as 'reminded' until the user confirms;
+    recurring tasks are rescheduled to their next occurrence without a streak bump.
     """
     task = get_task(task_id)
     if task is None:
@@ -393,7 +396,17 @@ def finish_reminder(task_id: int) -> None:
     if task["is_recurring"]:
         complete_task(task_id, bump_streak=False)
     else:
-        delete_task(task_id)
+        update_task(task_id, "reminded")
+
+
+def snooze_task(task_id: int, new_time) -> None:
+    """Re-arm an open task so the scheduler reminds again at new_time."""
+    conn = _get_conn()
+    conn.execute(
+        "UPDATE tasks SET time=?, status='pending' WHERE id=?",
+        (new_time.isoformat(), task_id)
+    )
+    conn.commit()
 
 
 def advance_escalation(task_id: int) -> Optional[str]:
