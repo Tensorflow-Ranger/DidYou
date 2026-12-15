@@ -349,7 +349,11 @@ def complete_task(task_id: int, bump_streak: bool = True):
         while next_date.weekday() >= 5:
             next_date += timedelta(days=1)
     elif recurrence_type == "weekly":
-        next_date = now.date() + timedelta(days=7)
+        if recurrence_day is not None:
+            # Pinned to a weekday (0=Mon..6=Sun): the next one after today
+            next_date = now.date() + timedelta(days=(recurrence_day - now.weekday()) % 7 or 7)
+        else:
+            next_date = now.date() + timedelta(days=7)
     elif recurrence_type == "monthly":
         year = now.year
         month = now.month + 1

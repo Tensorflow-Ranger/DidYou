@@ -19,6 +19,34 @@ IST = ZoneInfo(DEFAULT_TIMEZONE)
 ALLDAY_START_HOUR = 10
 
 
+_WEEKDAY_ABBR = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+_DAYNAME = r'(?:mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)'
+_FULLDAY = r'(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)'
+# "every monday", "each fri", "every mondays" or plural full names like "mondays".
+# "every mon-fri" is the weekdays pattern, not a weekly one.
+_WEEKDAY_RE = re.compile(
+    rf'\b(?:every|each)\s+(?P<d1>{_DAYNAME})s?\b(?![\s-]*fri)|\b(?P<d2>{_FULLDAY})s\b'
+)
+
+
+def _extract_weekday(text: str):
+    """Find a named weekday in recurring phrasing. Returns (weekday 0=Mon..6=Sun, span) or None."""
+    m = _WEEKDAY_RE.search(text)
+    if not m:
+        return None
+    name = (m.group("d1") or m.group("d2"))[:3]
+    return _WEEKDAY_ABBR.index(name), m.span()
+
+
+def _next_weekday_time(now: datetime, weekday: int, hour: int, minute: int) -> datetime:
+    """Next occurrence of `weekday` at hour:minute, strictly after now (today counts if still ahead)."""
+    days_ahead = (weekday - now.weekday()) % 7
+    candidate = (now + timedelta(days=days_ahead)).replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if candidate <= now:
+        candidate += timedelta(days=7)
+    return candidate
+
+
 # pf:ensures:parser.pure_function parse_reminder is a pure function - same input always same output
 # pf:ensures:parser.exact_behavior Returns exact same results as current server.py parse_reminder
 def parse_reminder(message_body: str) -> Optional[dict]:
@@ -39,6 +67,13 @@ def parse_reminder(message_body: str) -> Optional[dict]:
         return None
 
     message_lower = message_body.lower().strip()
+
+    # "every monday at 9am" -> treated as "weekly at 9am", pinned to that weekday
+    weekday = None
+    found = _extract_weekday(message_lower)
+    if found:
+        weekday, (start, end) = found
+        message_lower = message_lower[:start] + "weekly" + message_lower[end:]
 
     # Check for recurring patterns first
     recurrence_type = None
@@ -100,10 +135,14 @@ def parse_reminder(message_body: str) -> Optional[dict]:
                 # For monthly, determine the target day
                 if recurrence_type == "monthly":
                     recurrence_day = int(day_str) if day_str else now.day
+                elif recurrence_type == "weekly":
+                    recurrence_day = weekday
                 else:
                     recurrence_day = None
 
-                if parsed and parsed > now and recurrence_type != "monthly":
+                if recurrence_type == "weekly" and weekday is not None:
+                    first_time = _next_weekday_time(now, weekday, hour, minute)
+                elif parsed and parsed > now and recurrence_type != "monthly":
                     first_time = parsed
                 else:
                     # Calculate next valid occurrence
@@ -166,6 +205,8 @@ def parse_reminder(message_body: str) -> Optional[dict]:
 
             now = datetime.now(IST)
             recurrence_day = int(day_str) if day_str else now.day if rec_type == "monthly" else None
+            if rec_type == "weekly":
+                recurrence_day = weekday
 
             # Schedule first occurrence at ALLDAY_START_HOUR (start of escalation)
             if rec_type == "monthly":
@@ -181,6 +222,8 @@ def parse_reminder(message_body: str) -> Optional[dict]:
                         year += 1
                     target_day = min(recurrence_day or now.day, calendar.monthrange(year, month)[1])
                     first_time = datetime(year, month, target_day, ALLDAY_START_HOUR, 0, 0, tzinfo=IST)
+            elif rec_type == "weekly" and weekday is not None:
+                first_time = _next_weekday_time(now, weekday, ALLDAY_START_HOUR, 0)
             elif rec_type == "weekly":
                 first_time = (now + timedelta(days=7)).replace(hour=ALLDAY_START_HOUR, minute=0, second=0, microsecond=0)
             elif rec_type == "weekdays":
